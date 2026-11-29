@@ -10,10 +10,12 @@
    store.me, inside the same iron_together_v1 key, so Export/Import carry it.
 
    store.me = {
-     days:     { 'YYYY-MM-DD': { move, protein, sleep, alcohol (true when checked), drinks, wt } },
+     days:     { 'YYYY-MM-DD': { move, protein, sleep, alcohol (true when checked), drinks, wt,
+                                 items: { <my-list item id>: true } } },
      checkins: { '<Monday ISO of the week>': { waist, bf, savedAt } },
      peptides: [ { id, name, dose, mode: 'days'|'every', days: [0-6, 0 = Sun], every, timing: 'AM'|'PM'|'', start, weeks } ],
      doses:    { 'YYYY-MM-DD': { <peptide id>: true } },
+     items:    [ { id, name, detail, days: [0-6, 0 = Sun], timing: 'AM'|'PM'|'' } ],  // "My list" on Today
      links:    { plan, meal },
      open:     { today, checkin, peptides, ref },  // which cards are expanded
    }
@@ -80,6 +82,9 @@ let meCheckWeek = null;  // 'this' | 'last' (check-in card week chips)
 let meEdit = null;       // draft of the compound being added/edited, or null
 let meDelArm = false;    // two-tap delete on the compound form
 let meLinkEdit = false;  // show the link inputs on the Reference card
+let meItemEdit = null;   // draft of the My list item being added/edited, or null
+let meItemDelArm = false;
+let meItemsAll = false;  // show My list items that aren't due today
 
 function meVisible() {
   return user === 'luke' && (store.settings.defaultUser || 'luke') === 'luke';
@@ -91,6 +96,7 @@ function ensureMe() {
   m.checkins = m.checkins || {};
   m.peptides = m.peptides || [];
   m.doses = m.doses || {};
+  m.items = m.items || [];
   m.links = m.links || {};
   m.open = m.open || { today: true };
   return m;
@@ -265,7 +271,25 @@ function meToggleDose(id, iso) {
   save();
   render();
 }
-function meNewId() { return 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
+function meNewId(prefix = 'p') { return prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
+
+// ---------- My list: Luke's own daily checklist items (typed in on the phone) ----------
+const ME_TIME_ORDER = { AM: 0, '': 1, PM: 2 };
+function meItemDue(it, iso) { return (it.days || []).includes(meDate(iso).getDay()); }
+function meItemDone(it, iso) { return !!(meDayGet(iso).items || {})[it.id]; }
+function meItemsSorted() { // morning first, then any time, then evening; otherwise in the order added
+  return store.me.items.map((it, i) => ({ it, i }))
+    .sort((a, b) => (ME_TIME_ORDER[a.it.timing || ''] - ME_TIME_ORDER[b.it.timing || '']) || a.i - b.i)
+    .map(x => x.it);
+}
+function meToggleItem(id, iso) {
+  const day = meDaySet(iso);
+  const m = day.items = day.items || {};
+  if (m[id]) delete m[id]; else m[id] = true;
+  if (!Object.keys(m).length) delete day.items;
+  save();
+  render();
+}
 
 // Setup-file import (More -> Import with a file that has `me` but no `logs`):
 // merges into store.me and never touches workout logs. Compounds match by id,
@@ -277,6 +301,13 @@ function meMergeSetup(inc) {
     const i = store.me.peptides.findIndex(x => (p.id && x.id === p.id) || x.name.toLowerCase() === String(p.name).toLowerCase());
     if (i >= 0) store.me.peptides[i] = { ...store.me.peptides[i], ...p, id: store.me.peptides[i].id };
     else store.me.peptides.push({ ...p, id: p.id || meNewId() });
+  }
+  for (const it of inc.items || []) {
+    if (!it || !it.name) continue;
+    const days = Array.isArray(it.days) && it.days.length ? it.days : [0, 1, 2, 3, 4, 5, 6];
+    const i = store.me.items.findIndex(x => (it.id && x.id === it.id) || x.name.toLowerCase() === String(it.name).toLowerCase());
+    if (i >= 0) store.me.items[i] = { ...store.me.items[i], ...it, days, id: store.me.items[i].id };
+    else store.me.items.push({ detail: '', timing: '', ...it, days, id: it.id || meNewId('i') });
   }
   for (const k of ['plan', 'meal']) if (inc.links && inc.links[k]) store.me.links[k] = inc.links[k];
   for (const k of ['days', 'checkins', 'doses']) if (inc[k]) Object.assign(store.me[k], inc[k]);
@@ -337,7 +368,9 @@ function meTodayCard(today) {
     .filter(x => (x.s.state === 'due' || x.s.taken) && x.s.state !== 'before')
     .sort((a, b) => ({ AM: 0, '': 1, PM: 2 }[a.p.timing || ''] - { AM: 0, '': 1, PM: 2 }[b.p.timing || '']));
 
-  const counted = [d.protein, d.sleep, d.alcohol, ...due.map(x => x.s.taken)];
+  const items = meItemsSorted();
+  const itemsToday = items.filter(it => meItemDue(it, today) || meItemDone(it, today));
+  const counted = [d.protein, d.sleep, d.alcohol, ...itemsToday.map(it => meItemDone(it, today)), ...due.map(x => x.s.taken)];
   if (type === 'lift' || type === 'z2') counted.unshift(meMoveDone(today));
   const done = counted.filter(Boolean).length;
   const dateLbl = new Date().toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
@@ -425,6 +458,10 @@ function meTodayCard(today) {
       };
       body.appendChild(wrow);
 
+      body.appendChild(el('<div class="me-section">My list</div>'));
+      if (meItemEdit) meItemForm(body);
+      else meMyList(body, today, items);
+
       body.appendChild(el('<div class="me-section">Doses due today</div>'));
       if (!store.me.peptides.length) {
         body.appendChild(el('<div class="muted small" style="padding:6px 0">Add compounds in the Peptides card below.</div>'));
@@ -438,6 +475,116 @@ function meTodayCard(today) {
           s.state === 'due' ? '' : 'Off-schedule dose', () => meToggleDose(p.id, today), tag));
       }
     });
+}
+
+// My list: items Luke adds himself. Shown on their days; tap to check, ✏️ to edit.
+function meMyList(body, today, items) {
+  if (!items.length) {
+    body.appendChild(el('<div class="muted small" style="padding:6px 0">Add anything you want to check off each day, like a supplement, stretching or reading. It counts toward today\'s total.</div>'));
+  }
+  const off = items.filter(it => !meItemDue(it, today) && !meItemDone(it, today));
+  for (const it of items) {
+    const dueToday = meItemDue(it, today);
+    const done = meItemDone(it, today);
+    if (!dueToday && !done && !meItemsAll) continue;
+    const sub = [it.detail ? esc(it.detail) : '', dueToday ? '' : done ? 'Off-schedule today' : esc(meSchedText(it))].filter(Boolean).join(' · ');
+    const extra = (it.timing ? `<span class="me-tag">${esc(it.timing)}</span>` : '') + '<button class="me-mini" data-edit aria-label="Edit item">✏️</button>';
+    const row = meCheckRow(done, esc(it.name), sub, () => meToggleItem(it.id, today), extra);
+    if (!dueToday && !done) row.classList.add('off');
+    row.querySelector('[data-edit]').onclick = (e) => {
+      e.stopPropagation();
+      meItemEdit = JSON.parse(JSON.stringify(it));
+      meItemDelArm = false;
+      render();
+    };
+    body.appendChild(row);
+  }
+  const bar = el('<div class="me-listbar"></div>');
+  const add = el('<button class="rest-btn">＋ Add item</button>');
+  add.onclick = () => {
+    meItemEdit = { name: '', detail: '', days: [0, 1, 2, 3, 4, 5, 6], timing: '' };
+    meItemDelArm = false;
+    render();
+  };
+  bar.appendChild(add);
+  if (off.length) {
+    const t = el(`<button class="rest-btn">${meItemsAll ? 'Hide' : 'Show'} ${off.length} not due today</button>`);
+    t.onclick = () => { meItemsAll = !meItemsAll; render(); };
+    bar.appendChild(t);
+  }
+  body.appendChild(bar);
+}
+
+function meItemForm(body) {
+  const d = meItemEdit;
+  const f = el(`<div class="me-form" style="margin-top:6px">
+    <div style="font-weight:800">${d.id ? 'Edit item' : 'Add to my list'}</div>
+    <label>What</label>
+    <input class="me-input" data-f="name" placeholder="e.g. Vitamins, or stretch 10 min" autocomplete="off" maxlength="40" value="${esc(d.name || '')}">
+    <label>Detail (optional)</label>
+    <input class="me-input" data-f="detail" placeholder="e.g. an amount or a reminder" autocomplete="off" maxlength="60" value="${esc(d.detail || '')}">
+    <label>Days</label>
+    <div class="chips me-dow" style="margin-top:0" id="mi-dow"></div>
+    <div class="chips" id="mi-quick"></div>
+    <label>Time of day</label>
+    <div class="chips" style="margin-top:0" id="mi-time"></div>
+    <div class="me-err" id="mi-err"></div>
+    <div class="btn-row" style="margin-top:12px">
+      <button class="btn secondary" id="mi-cancel">Cancel</button>
+      <button class="btn" id="mi-save">Save</button>
+    </div>
+    ${d.id ? `<button class="btn secondary me-del" id="mi-del">${meItemDelArm ? 'Tap again to delete' : 'Delete item'}</button>` : ''}
+  </div>`);
+
+  f.querySelectorAll('[data-f]').forEach(inp => inp.addEventListener('input', () => {
+    d[inp.dataset.f] = inp.value;
+    f.querySelector('#mi-err').textContent = '';
+  }));
+  const chip = (wrap, text, on, fn) => {
+    const c = el(`<button class="chip ${on ? 'on' : ''}">${text}</button>`);
+    c.onclick = fn;
+    wrap.appendChild(c);
+  };
+  const days = d.days = d.days || [];
+  [1, 2, 3, 4, 5, 6, 0].forEach(i => chip(f.querySelector('#mi-dow'), ME_DAY_NAMES[i].slice(0, 2), days.includes(i), () => {
+    d.days = days.includes(i) ? days.filter(x => x !== i) : days.concat(i);
+    render();
+  }));
+  const quick = f.querySelector('#mi-quick');
+  chip(quick, 'Every day', false, () => { d.days = [0, 1, 2, 3, 4, 5, 6]; render(); });
+  chip(quick, 'Mon–Fri', false, () => { d.days = [1, 2, 3, 4, 5]; render(); });
+  chip(quick, 'Lift days (M/W/F)', false, () => { d.days = [1, 3, 5]; render(); });
+  for (const [k, t] of [['AM', 'Morning'], ['PM', 'Evening'], ['', 'Any time']]) {
+    chip(f.querySelector('#mi-time'), t, (d.timing || '') === k, () => { d.timing = k; render(); });
+  }
+
+  f.querySelector('#mi-cancel').onclick = () => { meItemEdit = null; meItemDelArm = false; render(); };
+  f.querySelector('#mi-save').onclick = () => {
+    const err = f.querySelector('#mi-err');
+    const name = String(d.name || '').trim();
+    if (!name) { err.textContent = 'Give it a name first.'; return; }
+    if (!(d.days || []).length) { err.textContent = 'Pick at least one day.'; return; }
+    const it = {
+      id: d.id || meNewId('i'), name, detail: String(d.detail || '').trim(),
+      days: d.days.slice().sort((a, b) => a - b), timing: d.timing || '',
+    };
+    const i = store.me.items.findIndex(x => x.id === it.id);
+    if (i >= 0) store.me.items[i] = it; else store.me.items.push(it);
+    meItemEdit = null; meItemDelArm = false;
+    save();
+    toast(`✅ ${name} ${i >= 0 ? 'saved' : 'added to your list'}`);
+    render();
+  };
+  const del = f.querySelector('#mi-del');
+  if (del) del.onclick = () => {
+    if (!meItemDelArm) { meItemDelArm = true; render(); return; }
+    store.me.items = store.me.items.filter(x => x.id !== d.id);
+    meItemEdit = null; meItemDelArm = false;
+    save();
+    toast('Item removed');
+    render();
+  };
+  body.appendChild(f);
 }
 
 // Meal ideas: quick reference, one meal at a time so it stays short
@@ -612,7 +759,7 @@ function mePasteBox(body) {
     let data;
     try { data = JSON.parse(box.querySelector('textarea').value.trim()); } catch (e) { data = null; }
     const me = data && (data.me || data);
-    if (!me || !(Array.isArray(me.peptides) || me.links)) { err.textContent = 'That doesn\'t look like a setup. Paste the whole text, braces included.'; return; }
+    if (!me || !(Array.isArray(me.peptides) || Array.isArray(me.items) || me.links)) { err.textContent = 'That doesn\'t look like a setup. Paste the whole text, braces included.'; return; }
     meMergeSetup(me);
     mePasteOpen = false;
     save();
