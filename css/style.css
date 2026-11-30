@@ -509,3 +509,30 @@ nav.five button { padding: 4px 8px; }
 .me-row.off { opacity: .55; }
 .me-listbar { display: flex; gap: 8px; }
 .me-listbar .rest-btn { flex: 1; }
+/* The 5 (Me tab): today's tap + this week's dots + a habit-stack cue per habit */
+.me-habit { align-items: flex-start; }
+.me-habit .me-check { margin-top: 2px; }
+.me-habit .me-count { margin-top: 2px; }
+.me-check.idle { border-style: dashed; cursor: default; }
+.me-week { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin-top: 7px; }
+.me-dots { display: grid; grid-template-columns: repeat(7, 16px); gap: 5px; }
+.me-dot { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--line); box-sizing: border-box; position: relative; }
+.me-dot.done { background: var(--accent); border-color: var(--accent); }
+.me-dot.today { border-color: var(--accent); }
+.me-dot.miss { border-color: #f8717166; }
+.me-dot.later { opacity: .4; }
+.me-dot.off { border-color: transparent; }
+.me-dot.off::after { content: ''; position: absolute; left: 4px; top: 4px; width: 4px; height: 4px; border-radius: 50%; background: var(--line); }
+.me-dot.tap { cursor: pointer; }
+.me-dowhead { padding-left: 44px; margin: 12px 0 -2px; }
+.me-dowhead span { width: 16px; text-align: center; font-size: .62rem; font-weight: 800; color: var(--muted); }
+.me-dowhead span.now { color: var(--accent); }
+.me-tally { font-size: .72rem; font-weight: 800; color: var(--muted); white-space: nowrap; }
+.me-tally.yes { color: var(--accent); }
+.me-tally.no { color: #f87171; }
+.me-cue { font-size: .78rem; font-weight: 400; font-style: italic; color: var(--muted); margin-top: 7px; cursor: pointer; }
+.me-cue-edit { margin-top: 8px; cursor: default; }
+.me-cue-edit .me-input { font-size: .9rem; font-weight: 400; }
+.me-cue-btns { display: flex; gap: 6px; margin-top: 6px; }
+.me-cue-btns .rest-btn { flex: 1; margin: 0; }
+.me-hint { text-transform: none; letter-spacing: 0; font-weight: 700; }

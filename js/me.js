@@ -15,7 +15,9 @@
      checkins: { '<Monday ISO of the week>': { waist, bf, savedAt } },
      peptides: [ { id, name, dose, mode: 'days'|'every', days: [0-6, 0 = Sun], every, timing: 'AM'|'PM'|'', start, weeks } ],
      doses:    { 'YYYY-MM-DD': { <peptide id>: true } },
-     items:    [ { id, name, detail, days: [0-6, 0 = Sun], timing: 'AM'|'PM'|'' } ],  // "My list" on Today
+     items:    [ { id, name, detail, days: [0-6, 0 = Sun], timing: 'AM'|'PM'|'' } ],  // Luke's own stack items on Today
+                                                       // (AM = morning stack, PM = evening stack; array order = order in the stack)
+     stacks:   { lift, z2, protein, sleep, alcohol },  // his wording for each habit's stack cue (missing = default, '' = hidden)
      links:    { plan, meal },
      open:     { today, checkin, peptides, ref },  // which cards are expanded
    }
@@ -97,8 +99,10 @@ function ensureMe() {
   m.peptides = m.peptides || [];
   m.doses = m.doses || {};
   m.items = m.items || [];
+  m.stacks = m.stacks || {};
   m.links = m.links || {};
   m.open = m.open || { today: true };
+  if (m.open.five === undefined) m.open.five = true; // The 5 starts open, even on phones set up before it existed
   return m;
 }
 
@@ -309,6 +313,9 @@ function meMergeSetup(inc) {
     if (i >= 0) store.me.items[i] = { ...store.me.items[i], ...it, days, id: store.me.items[i].id };
     else store.me.items.push({ detail: '', timing: '', ...it, days, id: it.id || meNewId('i') });
   }
+  if (inc.stacks && typeof inc.stacks === 'object') {
+    for (const k of Object.keys(ME_FIVE_CUES)) if (typeof inc.stacks[k] === 'string') store.me.stacks[k] = inc.stacks[k];
+  }
   for (const k of ['plan', 'meal']) if (inc.links && inc.links[k]) store.me.links[k] = inc.links[k];
   for (const k of ['days', 'checkins', 'doses']) if (inc[k]) Object.assign(store.me[k], inc[k]);
 }
@@ -350,6 +357,7 @@ function renderMe() {
   ensureMe();
   const today = todayISO();
   const v = el('<div class="view active" id="view-me"></div>');
+  v.appendChild(meFiveCard(today));
   v.appendChild(meTodayCard(today));
   v.appendChild(meMealCard());
   v.appendChild(meCheckinCard(today));
@@ -359,150 +367,276 @@ function renderMe() {
   main.appendChild(v);
 }
 
-// 1) Today: the daily habit taps + doses due
-function meTodayCard(today) {
-  const d = meDayGet(today);
+// 1) The 5: the habits the whole plan is built on. Today's taps, this week's
+// dots and tally (same math as the Sunday score), and a habit-stack cue on each.
+function meFiveCard(today) {
   const type = meTrainingFor(today);
-  const due = store.me.peptides
-    .map(p => ({ p, s: mePepStatus(p, today) }))
-    .filter(x => (x.s.state === 'due' || x.s.taken) && x.s.state !== 'before')
-    .sort((a, b) => ({ AM: 0, '': 1, PM: 2 }[a.p.timing || ''] - { AM: 0, '': 1, PM: 2 }[b.p.timing || '']));
+  const sc = meWeekScore(today);
+  const dates = sc.dates;
+  const d = meDayGet(today);
+  const scored = (key) => sc.items.find(i => i.key === key);
 
-  const items = meItemsSorted();
-  const itemsToday = items.filter(it => meItemDue(it, today) || meItemDone(it, today));
-  const counted = [d.protein, d.sleep, d.alcohol, ...itemsToday.map(it => meItemDone(it, today)), ...due.map(x => x.s.taken)];
-  if (type === 'lift' || type === 'z2') counted.unshift(meMoveDone(today));
-  const done = counted.filter(Boolean).length;
-  const dateLbl = new Date().toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+  const todays = [d.protein, d.sleep, d.alcohol];
+  if (type === 'lift' || type === 'z2') todays.unshift(meMoveDone(today));
+  const doneToday = todays.filter(Boolean).length;
 
-  return meCard('today', `☀️ Today <span class="muted small">· ${esc(dateLbl)}</span>`,
-    `${done} of ${counted.length} done`, done === counted.length, (body) => {
-      const tog = (key) => () => {
-        const day = meDaySet(today);
-        if (day[key]) delete day[key]; else day[key] = true;
-        save(); render();
-      };
+  return meCard('five', '🎯 The 5', `Today ${doneToday}/${todays.length} · Week ${sc.score}/5`,
+    doneToday === todays.length, (body) => {
+      body.appendChild(el(`<div class="me-score" style="margin-top:0"><span class="big">${sc.score}/5</span>
+        <span class="muted">${sc.final ? 'week score' : 'earned this week · 4/5 is a win'}</span></div>`));
+      if (type === 'sat') body.appendChild(el('<div class="muted small">Saturday: walk, hike or intervals. A bonus, not scored.</div>'));
+      if (type === 'rest') body.appendChild(el('<div class="muted small">Sunday: rest, meal prep, and the check-in below.</div>'));
 
-      // training row (auto-checked from the workout log, tap to override)
-      if (type === 'rest') {
-        body.appendChild(el('<div class="me-row static"><div class="me-check rest">😌</div><div class="me-label">Rest day<span class="muted small">Sunday: meal prep and the check-in below</span></div></div>'));
+      body.appendChild(el(`<div class="me-dots me-dowhead">${['M', 'T', 'W', 'T', 'F', 'S', 'S']
+        .map((c, i) => `<span class="${dates[i] === today ? 'now' : ''}">${c}</span>`).join('')}</div>`));
+
+      // ---- Lift ----
+      let liftName = '🏋️ Lift 3x', liftSub;
+      if (type === 'lift') {
+        const st = weekStatus('luke');
+        const plan = buildWeek(new Date());
+        const todayDay = ['A', 'B', 'C'].find(x => st[x] && st[x].split('#')[0] === today);
+        const next = todayDay || ['A', 'B', 'C'].find(x => !st[x]);
+        if (next) liftName += ` · Day ${next}`;
+        const auto = d.move === undefined && meMoveAuto(today);
+        liftSub = auto ? (meLiftLogged(today) ? 'Checked from your workout log' : '3/3 lifts done this week')
+          : next ? esc(plan.days[next].title) : '';
       } else {
-        const auto = meDayGet(today).move === undefined && meMoveAuto(today);
-        let label, sub;
-        if (type === 'lift') {
-          const st = weekStatus('luke');
-          const plan = buildWeek(new Date());
-          const todays = ['A', 'B', 'C'].find(x => st[x] && st[x].split('#')[0] === today);
-          const next = todays || ['A', 'B', 'C'].find(x => !st[x]);
-          label = next ? `🏋️ Lift · Day ${next}` : '🏋️ Lift';
-          sub = auto ? (meLiftLogged(today) ? 'Checked from your workout log' : '3/3 lifts done this week')
-            : next ? esc(plan.days[next].title) : '';
-        } else if (type === 'z2') {
-          label = '💚 Zone 2 · Greenway';
-          sub = auto ? 'Logged in your cardio ✓' : 'Tap 30 or 45 to log it';
-        } else {
-          label = '🚶 Walk, hike or intervals';
-          sub = 'Bonus, not scored';
-        }
-        // Zone 2 not logged yet: 30/45 buttons write a real 💚 Zone 2 cardio log,
-        // so it also shows in the weekly recap, Week tab and Progress
-        const z2Btns = type === 'z2' && !meMoveDone(today)
-          ? '<div class="me-count"><button class="me-mini wide" data-m="30">30</button><button class="me-mini wide" data-m="45">45</button></div>' : '';
-        const trow = meCheckRow(meMoveDone(today), label, sub, () => {
-          const day = meDaySet(today);
-          const nv = !meMoveDone(today);
-          if (nv === meMoveAuto(today)) delete day.move; else day.move = nv;
-          save(); render();
-        }, z2Btns);
-        trow.querySelectorAll('[data-m]').forEach(b => b.onclick = (e) => {
-          e.stopPropagation();
-          const m = Number(b.dataset.m);
-          store.cardio = store.cardio || { luke: {}, kristen: {} };
-          store.cardio.luke = store.cardio.luke || {};
-          (store.cardio.luke[today] = store.cardio.luke[today] || []).push({ t: m === 45 ? 'Zone 2 · Long Greenway' : 'Zone 2 · Greenway', m, mode: 'z2' });
-          const day = meDaySet(today);
-          delete day.move;
-          save();
-          toast(`💚 ${m} min of Zone 2 logged`);
-          render();
-        });
-        body.appendChild(trow);
+        liftSub = meLiftLogged(today) ? 'Logged today ✓' : `Next: ${ME_DAY_NAMES[meDate(meNextDay(today, 'lift')).getDay()]}`;
       }
+      body.appendChild(meHabitRow('lift', liftName, liftSub, type === 'lift' ? meMoveDone(today) : meLiftLogged(today),
+        type === 'lift' ? meToggleMove(today) : null, '', scored('lift'), dates, today));
 
-      body.appendChild(meCheckRow(d.protein, '🥩 Protein ~160 g', '', tog('protein')));
-      body.appendChild(meCheckRow(d.sleep, '😴 Up 5:30 · lights out 10', '', tog('sleep')));
+      // ---- Zone 2 ----
+      let z2Sub, z2Extra = '';
+      if (type === 'z2') {
+        const auto = d.move === undefined && meMoveAuto(today);
+        z2Sub = auto ? 'Logged in your cardio ✓' : 'Greenway · tap 30 or 45 to log it';
+        // 30/45 write a real 💚 Zone 2 cardio log, so the recap, Week tab and Progress see it
+        if (!meMoveDone(today)) z2Extra = '<div class="me-count"><button class="me-mini wide" data-m="30">30</button><button class="me-mini wide" data-m="45">45</button></div>';
+      } else {
+        z2Sub = meZ2Logged(today) ? 'Logged today ✓' : `Next: ${ME_DAY_NAMES[meDate(meNextDay(today, 'z2')).getDay()]}`;
+      }
+      const z2row = meHabitRow('z2', '💚 Zone 2 2x', z2Sub, type === 'z2' ? meMoveDone(today) : meZ2Logged(today),
+        type === 'z2' ? meToggleMove(today) : null, z2Extra, scored('z2'), dates, today);
+      z2row.querySelectorAll('[data-m]').forEach(b => b.onclick = (e) => {
+        e.stopPropagation();
+        const m = Number(b.dataset.m);
+        store.cardio = store.cardio || { luke: {}, kristen: {} };
+        store.cardio.luke = store.cardio.luke || {};
+        (store.cardio.luke[today] = store.cardio.luke[today] || []).push({ t: m === 45 ? 'Zone 2 · Long Greenway' : 'Zone 2 · Greenway', m, mode: 'z2' });
+        delete meDaySet(today).move;
+        save();
+        toast(`💚 ${m} min of Zone 2 logged`);
+        render();
+      });
+      body.appendChild(z2row);
 
+      // ---- daily habits ----
+      body.appendChild(meHabitRow('protein', '🥩 Protein ~160 g', '', d.protein, meToggleHabit('protein', today), '', scored('protein'), dates, today));
+      body.appendChild(meHabitRow('sleep', '😴 Up 5:30 · lights out 10', '', d.sleep, meToggleHabit('sleep', today), '', scored('sleep'), dates, today));
       const drinks = d.drinks || 0;
-      const alc = meCheckRow(d.alcohol, '🍺 Alcohol rules held', `${drinks} drink${drinks === 1 ? '' : 's'} today`, tog('alcohol'),
-        `<div class="me-count"><button class="me-mini" data-d="-1" aria-label="One less drink">−</button><button class="me-mini" data-d="1" aria-label="Add a drink">+</button></div>`);
-      alc.querySelectorAll('.me-mini').forEach(b => b.onclick = (e) => {
+      const alc = meHabitRow('alcohol', '🍺 Alcohol rules held', `${drinks} drink${drinks === 1 ? '' : 's'} today`, d.alcohol,
+        meToggleHabit('alcohol', today),
+        '<div class="me-count"><button class="me-mini" data-dr="-1" aria-label="One less drink">−</button><button class="me-mini" data-dr="1" aria-label="Add a drink">+</button></div>',
+        scored('alcohol'), dates, today);
+      alc.querySelectorAll('[data-dr]').forEach(b => b.onclick = (e) => {
         e.stopPropagation();
         const day = meDaySet(today);
-        day.drinks = Math.max(0, (day.drinks || 0) + Number(b.dataset.d));
+        day.drinks = Math.max(0, (day.drinks || 0) + Number(b.dataset.dr));
         save(); render();
       });
       body.appendChild(alc);
 
-      // morning weigh-in (feeds the 7-day average)
-      const tr = meTrailingAvg(today);
-      const wrow = el(`<div class="me-row static">
-        <div class="me-check scale">⚖️</div>
-        <div class="me-label">Morning weight<span class="muted small">${tr ? `7-day avg ${meNum(tr.avg)} lb (${tr.n} weigh-in${tr.n === 1 ? '' : 's'})` : 'Same time daily, after the bathroom'}</span></div>
-        <input type="number" inputmode="decimal" step="0.1" class="me-input me-num" placeholder="lb" value="${d.wt || ''}">
-      </div>`);
-      wrow.querySelector('input').onchange = (e) => {
-        const val = parseFloat(e.target.value);
-        const day = meDaySet(today);
-        if (val > 0) day.wt = Math.round(val * 10) / 10; else delete day.wt;
-        save(); render();
-      };
-      body.appendChild(wrow);
-
-      body.appendChild(el('<div class="me-section">My list</div>'));
-      if (meItemEdit) meItemForm(body);
-      else meMyList(body, today, items);
-
-      body.appendChild(el('<div class="me-section">Doses due today</div>'));
-      if (!store.me.peptides.length) {
-        body.appendChild(el('<div class="muted small" style="padding:6px 0">Add compounds in the Peptides card below.</div>'));
-      } else if (!due.length) {
-        body.appendChild(el('<div class="muted small" style="padding:6px 0">Nothing due today.</div>'));
-      }
-      for (const { p, s } of due) {
-        const tag = (s.late > 0 ? `<span class="me-tag late">${s.late}d late</span>` : '') +
-          (p.timing ? `<span class="me-tag">${esc(p.timing)}</span>` : '');
-        body.appendChild(meCheckRow(s.taken, `💉 ${esc(p.name)}${p.dose ? ' · ' + esc(p.dose) : ''}`,
-          s.state === 'due' ? '' : 'Off-schedule dose', () => meToggleDose(p.id, today), tag));
-      }
+      body.appendChild(el('<div class="muted small" style="margin-top:10px">Each ↳ cue ties a habit to something you already do. Tap one to make it yours. Tap a past day\'s dot to fill in a day you forgot.</div>'));
     });
 }
 
-// My list: items Luke adds himself. Shown on their days; tap to check, ✏️ to edit.
-function meMyList(body, today, items) {
-  if (!items.length) {
-    body.appendChild(el('<div class="muted small" style="padding:6px 0">Add anything you want to check off each day, like a supplement, stretching or reading. It counts toward today\'s total.</div>'));
-  }
-  const off = items.filter(it => !meItemDue(it, today) && !meItemDone(it, today));
-  for (const it of items) {
-    const dueToday = meItemDue(it, today);
-    const done = meItemDone(it, today);
-    if (!dueToday && !done && !meItemsAll) continue;
-    const sub = [it.detail ? esc(it.detail) : '', dueToday ? '' : done ? 'Off-schedule today' : esc(meSchedText(it))].filter(Boolean).join(' · ');
-    const extra = (it.timing ? `<span class="me-tag">${esc(it.timing)}</span>` : '') + '<button class="me-mini" data-edit aria-label="Edit item">✏️</button>';
-    const row = meCheckRow(done, esc(it.name), sub, () => meToggleItem(it.id, today), extra);
-    if (!dueToday && !done) row.classList.add('off');
-    row.querySelector('[data-edit]').onclick = (e) => {
-      e.stopPropagation();
-      meItemEdit = JSON.parse(JSON.stringify(it));
-      meItemDelArm = false;
-      render();
+const ME_FIVE_CUES = {
+  lift: 'After the 5:30 alarm → water, coffee, in the gym by 5:45',
+  z2: 'After school drop-off → straight to the Greenway',
+  protein: 'After I lift → protein breakfast within the hour',
+  sleep: 'After the 9:30 alarm → phone on the charger outside the bedroom',
+  alcohol: 'After dinner → hop water, same glass, same spot',
+};
+let meCueEdit = null; // which habit's stack cue is being edited
+function meStackCue(key) {
+  const s = store.me.stacks[key];
+  return s === undefined ? ME_FIVE_CUES[key] : s;
+}
+function meNextDay(iso, kind) {
+  for (let i = 1; i <= 7; i++) { const n = meAdd(iso, i); if (meTrainingFor(n) === kind) return n; }
+  return meAdd(iso, 1);
+}
+function meToggleHabit(key, iso) {
+  return () => {
+    const day = meDaySet(iso);
+    if (day[key]) delete day[key]; else day[key] = true;
+    save(); render();
+  };
+}
+function meToggleMove(iso) {
+  return () => {
+    const day = meDaySet(iso);
+    const nv = !meMoveDone(iso);
+    if (nv === meMoveAuto(iso)) delete day.move; else day.move = nv;
+    save(); render();
+  };
+}
+// One dot per day, matching meWeekScore: 'done' | 'today' | 'miss' | 'later' | 'off' (not a scheduled day)
+function meDotState(key, iso, today) {
+  const D = meDayGet(iso);
+  let sched = true, done;
+  if (key === 'lift') { sched = meTrainingFor(iso) === 'lift'; done = meLiftLogged(iso) || (sched && D.move === true); }
+  else if (key === 'z2') { sched = meTrainingFor(iso) === 'z2'; done = (meZ2Logged(iso) && D.move !== false) || (sched && D.move === true); }
+  else done = !!D[key];
+  if (done) return 'done';
+  if (!sched) return 'off';
+  return iso > today ? 'later' : iso === today ? 'today' : 'miss';
+}
+function meTallyText(s) {
+  if (!s) return '';
+  if (s.st === 'yes') return `${s.txt} ✓`;
+  if (s.st === 'no') return `${s.txt} · missed`;
+  const need = { protein: 6, sleep: 6, alcohol: 7 }[s.key];
+  return need ? `${s.txt} · need ${need}` : s.txt;
+}
+function meHabitRow(key, name, sub, on, onTap, extra, scored, dates, today) {
+  const daily = !['lift', 'z2'].includes(key);
+  const cue = meStackCue(key);
+  const row = el(`<div class="me-row me-habit ${on ? 'on' : ''} ${onTap ? '' : 'static'}">
+    <div class="me-check ${onTap ? '' : 'idle'}">✓</div>
+    <div class="me-label">${name}${sub ? `<span class="muted small">${sub}</span>` : ''}
+      <div class="me-week">
+        <div class="me-dots">${dates.map(dt => {
+          const st = meDotState(key, dt, today);
+          const tap = daily && dt <= today;
+          return `<span class="me-dot ${st} ${tap ? 'tap' : ''}" ${tap ? `data-dt="${dt}"` : ''}></span>`;
+        }).join('')}</div>
+        <span class="me-tally ${scored ? scored.st : ''}">${meTallyText(scored)}</span>
+      </div>
+      <div class="me-cue-wrap"></div>
+    </div>
+    ${extra || ''}
+  </div>`);
+  if (onTap) row.onclick = onTap;
+
+  // backfill: tap a past day's dot (daily habits only)
+  row.querySelectorAll('[data-dt]').forEach(dot => dot.onclick = (e) => {
+    e.stopPropagation();
+    meToggleHabit(key, dot.dataset.dt)();
+  });
+
+  const wrap = row.querySelector('.me-cue-wrap');
+  if (meCueEdit === key) {
+    const ed = el(`<div class="me-cue-edit">
+      <input class="me-input" id="me-cue-input" maxlength="90" placeholder="After I ___ → I ___" value="${esc(cue)}">
+      <div class="me-cue-btns"><button class="rest-btn" data-a="save">Save</button><button class="rest-btn" data-a="reset">Default</button><button class="rest-btn" data-a="cancel">Cancel</button></div>
+    </div>`);
+    const inp = ed.querySelector('input');
+    const finish = (val) => {
+      if (val === undefined) delete store.me.stacks[key]; else store.me.stacks[key] = val;
+      meCueEdit = null;
+      save(); render();
     };
-    body.appendChild(row);
+    ed.onclick = (e) => e.stopPropagation();
+    inp.onkeydown = (e) => { if (e.key === 'Enter') finish(inp.value.trim()); };
+    ed.querySelector('[data-a="save"]').onclick = () => finish(inp.value.trim());
+    ed.querySelector('[data-a="reset"]').onclick = () => finish(undefined);
+    ed.querySelector('[data-a="cancel"]').onclick = () => { meCueEdit = null; render(); };
+    wrap.appendChild(ed);
+    setTimeout(() => { const i = document.getElementById('me-cue-input'); if (i) i.focus(); }, 0);
+  } else {
+    const c = el(`<div class="me-cue">${cue ? `↳ ${esc(cue)}` : '＋ Add a habit stack cue'}</div>`);
+    c.onclick = (e) => { e.stopPropagation(); meCueEdit = key; render(); };
+    wrap.appendChild(c);
   }
-  const bar = el('<div class="me-listbar"></div>');
-  const add = el('<button class="rest-btn">＋ Add item</button>');
+  return row;
+}
+
+// 2) Today: the routines that feed the 5. Morning and evening stacks run in
+// order (weigh-in, then Luke's own items, then doses), plus anything any-time.
+function meTodayCard(today) {
+  const d = meDayGet(today);
+  const due = store.me.peptides
+    .map(p => ({ p, s: mePepStatus(p, today) }))
+    .filter(x => (x.s.state === 'due' || x.s.taken) && x.s.state !== 'before')
+    .sort((a, b) => ME_TIME_ORDER[a.p.timing || ''] - ME_TIME_ORDER[b.p.timing || '']);
+
+  const items = meItemsSorted();
+  const itemsToday = items.filter(it => meItemDue(it, today) || meItemDone(it, today));
+  const counted = [...itemsToday.map(it => meItemDone(it, today)), ...due.map(x => x.s.taken)];
+  const done = counted.filter(Boolean).length;
+  const dateLbl = new Date().toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+  const summary = counted.length ? `${done} of ${counted.length} done` : d.wt ? 'Weighed in ✓' : 'Weigh-in + your stacks';
+
+  return meCard('today', `☀️ Today <span class="muted small">· ${esc(dateLbl)}</span>`,
+    summary, counted.length > 0 && done === counted.length, (body) => {
+      const groups = [
+        ['AM', 'Morning stack', 'in order, after the 5:30 alarm'],
+        ['', 'During the day', ''],
+        ['PM', 'Evening stack', 'in order, after dinner'],
+      ];
+      for (const [t, title, hint] of groups) {
+        const its = items.filter(it => (it.timing || '') === t && (meItemDue(it, today) || meItemDone(it, today) || meItemsAll));
+        const ds = due.filter(x => (x.p.timing || '') === t);
+        if (t !== 'AM' && !its.length && !ds.length) continue;
+        body.appendChild(el(`<div class="me-section">${title}${hint ? ` <span class="me-hint">· ${hint}</span>` : ''}</div>`));
+
+        if (t === 'AM') { // the weigh-in leads the morning stack (Hume, after the bathroom)
+          const tr = meTrailingAvg(today);
+          const wrow = el(`<div class="me-row static">
+            <div class="me-check scale">⚖️</div>
+            <div class="me-label">Morning weight<span class="muted small">${tr ? `7-day avg ${meNum(tr.avg)} lb (${tr.n} weigh-in${tr.n === 1 ? '' : 's'})` : 'Same time daily, after the bathroom'}</span></div>
+            <input type="number" inputmode="decimal" step="0.1" class="me-input me-num" placeholder="lb" value="${d.wt || ''}">
+          </div>`);
+          wrow.querySelector('input').onchange = (e) => {
+            const val = parseFloat(e.target.value);
+            const day = meDaySet(today);
+            if (val > 0) day.wt = Math.round(val * 10) / 10; else delete day.wt;
+            save(); render();
+          };
+          body.appendChild(wrow);
+        }
+        for (const it of its) body.appendChild(meItemRow(it, today));
+        for (const { p, s } of ds) {
+          const tag = s.late > 0 ? `<span class="me-tag late">${s.late}d late</span>` : '';
+          body.appendChild(meCheckRow(s.taken, `💉 ${esc(p.name)}${p.dose ? ' · ' + esc(p.dose) : ''}`,
+            s.state === 'due' ? '' : 'Off-schedule dose', () => meToggleDose(p.id, today), tag));
+        }
+      }
+
+      if (!items.length && !meItemEdit) {
+        body.appendChild(el('<div class="muted small" style="padding:8px 0">Stack small things onto your morning or evening, like a supplement or stretching. They count toward today\'s total.</div>'));
+      }
+      if (meItemEdit) meItemForm(body);
+      else meListBar(body, today, items);
+    });
+}
+
+// One of Luke's own items: tap to check, ✏️ to edit
+function meItemRow(it, today) {
+  const dueToday = meItemDue(it, today);
+  const done = meItemDone(it, today);
+  const sub = [it.detail ? esc(it.detail) : '', dueToday ? '' : done ? 'Off-schedule today' : esc(meSchedText(it))].filter(Boolean).join(' · ');
+  const row = meCheckRow(done, esc(it.name), sub, () => meToggleItem(it.id, today),
+    '<button class="me-mini" data-edit aria-label="Edit item">✏️</button>');
+  if (!dueToday && !done) row.classList.add('off');
+  row.querySelector('[data-edit]').onclick = (e) => {
+    e.stopPropagation();
+    meItemEdit = JSON.parse(JSON.stringify(it));
+    meItemDelArm = false;
+    render();
+  };
+  return row;
+}
+
+function meListBar(body, today, items) {
+  const off = items.filter(it => !meItemDue(it, today) && !meItemDone(it, today));
+  const bar = el('<div class="me-listbar" style="margin-top:8px"></div>');
+  const add = el('<button class="rest-btn">＋ Add to a stack</button>');
   add.onclick = () => {
-    meItemEdit = { name: '', detail: '', days: [0, 1, 2, 3, 4, 5, 6], timing: '' };
+    meItemEdit = { name: '', detail: '', days: [0, 1, 2, 3, 4, 5, 6], timing: 'AM' };
     meItemDelArm = false;
     render();
   };
@@ -515,10 +649,24 @@ function meMyList(body, today, items) {
   body.appendChild(bar);
 }
 
+// Move an item earlier/later within its stack (items keep their array order inside a time of day)
+function meItemMove(id, dir) {
+  const arr = store.me.items;
+  const it = arr.find(x => x.id === id);
+  if (!it) return;
+  const same = arr.filter(x => (x.timing || '') === (it.timing || ''));
+  const j = same.indexOf(it) + dir;
+  if (j < 0 || j >= same.length) return;
+  const a = arr.indexOf(it), b = arr.indexOf(same[j]);
+  [arr[a], arr[b]] = [arr[b], arr[a]];
+  save();
+  render();
+}
+
 function meItemForm(body) {
   const d = meItemEdit;
   const f = el(`<div class="me-form" style="margin-top:6px">
-    <div style="font-weight:800">${d.id ? 'Edit item' : 'Add to my list'}</div>
+    <div style="font-weight:800">${d.id ? 'Edit item' : 'Add to a stack'}</div>
     <label>What</label>
     <input class="me-input" data-f="name" placeholder="e.g. Vitamins, or stretch 10 min" autocomplete="off" maxlength="40" value="${esc(d.name || '')}">
     <label>Detail (optional)</label>
@@ -526,8 +674,9 @@ function meItemForm(body) {
     <label>Days</label>
     <div class="chips me-dow" style="margin-top:0" id="mi-dow"></div>
     <div class="chips" id="mi-quick"></div>
-    <label>Time of day</label>
+    <label>Which stack</label>
     <div class="chips" style="margin-top:0" id="mi-time"></div>
+    ${d.id ? '<label id="mi-pos-lbl">Order in the stack</label><div class="chips" style="margin-top:0" id="mi-order"></div>' : ''}
     <div class="me-err" id="mi-err"></div>
     <div class="btn-row" style="margin-top:12px">
       <button class="btn secondary" id="mi-cancel">Cancel</button>
@@ -554,8 +703,23 @@ function meItemForm(body) {
   chip(quick, 'Every day', false, () => { d.days = [0, 1, 2, 3, 4, 5, 6]; render(); });
   chip(quick, 'Mon–Fri', false, () => { d.days = [1, 2, 3, 4, 5]; render(); });
   chip(quick, 'Lift days (M/W/F)', false, () => { d.days = [1, 3, 5]; render(); });
-  for (const [k, t] of [['AM', 'Morning'], ['PM', 'Evening'], ['', 'Any time']]) {
+  for (const [k, t] of [['AM', 'Morning'], ['', 'During the day'], ['PM', 'Evening']]) {
     chip(f.querySelector('#mi-time'), t, (d.timing || '') === k, () => { d.timing = k; render(); });
+  }
+  // order buttons move the saved item right away (within the stack it's saved in)
+  const order = f.querySelector('#mi-order');
+  if (order) {
+    const saved = store.me.items.find(x => x.id === d.id);
+    const same = saved ? store.me.items.filter(x => (x.timing || '') === (saved.timing || '')) : [];
+    const pos = saved ? same.indexOf(saved) : -1;
+    if (same.length > 1) {
+      f.querySelector('#mi-pos-lbl').textContent = `Order in the stack · ${pos + 1} of ${same.length}`;
+      if (pos > 0) chip(order, '↑ Earlier', false, () => meItemMove(d.id, -1));
+      if (pos < same.length - 1) chip(order, '↓ Later', false, () => meItemMove(d.id, 1));
+    } else {
+      f.querySelector('#mi-pos-lbl').remove();
+      order.remove();
+    }
   }
 
   f.querySelector('#mi-cancel').onclick = () => { meItemEdit = null; meItemDelArm = false; render(); };
@@ -572,7 +736,7 @@ function meItemForm(body) {
     if (i >= 0) store.me.items[i] = it; else store.me.items.push(it);
     meItemEdit = null; meItemDelArm = false;
     save();
-    toast(`✅ ${name} ${i >= 0 ? 'saved' : 'added to your list'}`);
+    toast(`✅ ${name} ${i >= 0 ? 'saved' : 'added to your stack'}`);
     render();
   };
   const del = f.querySelector('#mi-del');
